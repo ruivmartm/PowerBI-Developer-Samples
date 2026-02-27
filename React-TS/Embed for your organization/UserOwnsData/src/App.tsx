@@ -19,14 +19,14 @@ let loading: JSX.Element;
 
 // eslint-disable-next-line @typescript-eslint/no-empty-interface
 interface AppProps { };
-interface AppState { accessToken: string; embedUrl: string; error: string[] };
+interface AppState { accessToken: string; embedUrl: string; error: string[]; isExporting: boolean; exportError: string | null };
 
 class App extends React.Component<AppProps, AppState> {
 
     constructor(props: AppProps) {
         super(props);
 
-        this.state = { accessToken: "", embedUrl: "", error: [] };
+        this.state = { accessToken: "", embedUrl: "", error: [], isExporting: false, exportError: null };
 
         reportRef = React.createRef();
 
@@ -43,14 +43,18 @@ class App extends React.Component<AppProps, AppState> {
     // React function
     render(): JSX.Element {
 
+        let exportButton: JSX.Element | null = null;
+
         if (this.state.error.length) {
 
             // Cleaning the report container contents and rendering the error message in multiple lines
-            reportContainer.textContent = "";
-            this.state.error.forEach(line => {
-                reportContainer.appendChild(document.createTextNode(line));
-                reportContainer.appendChild(document.createElement("br"));
-            });
+            if (reportContainer) {
+                reportContainer.textContent = "";
+                this.state.error.forEach(line => {
+                    reportContainer.appendChild(document.createTextNode(line));
+                    reportContainer.appendChild(document.createElement("br"));
+                });
+            }
         }
         else if (this.state.accessToken !== "" && this.state.embedUrl !== "") {
 
@@ -96,9 +100,94 @@ class App extends React.Component<AppProps, AppState> {
                 // Use errorMsg variable to log error in any destination of choice
                 console.error(errorMsg);
             });
+
+            exportButton = (
+                <div style={{ textAlign: "center", margin: "20px" }}>
+                    <button
+                        className="export-btn"
+                        onClick={() => this.handleExport()}
+                        disabled={this.state.isExporting}
+                    >
+                        {this.state.isExporting ? "Exporting..." : "Export Report (PDF)"}
+                    </button>
+                    {this.state.exportError && (
+                        <div style={{ color: "red", marginTop: "10px" }}>
+                            {this.state.exportError}
+                        </div>
+                    )}
+                </div>
+            );
         }
 
-        return loading;
+        return (
+            <div>
+                {exportButton}
+                {loading}
+            </div>
+        );
+    }
+
+    async handleExport(): Promise<void> {
+        this.setState({ isExporting: true, exportError: null });
+        const { accessToken } = this.state;
+
+        try {
+            // 1. Start Export
+            const startResponse = await fetch("/api/export?action=start", {
+                method: "POST",
+                headers: {
+                    "Authorization": `Bearer ${accessToken}`,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    workspaceId: config.workspaceId,
+                    reportId: config.reportId,
+                    format: "PDF"
+                })
+            });
+
+            if (!startResponse.ok) throw new Error("Failed to start export");
+            const startData = await startResponse.json();
+            const exportId = startData.id;
+
+            // 2. Poll Status
+            let status = "NotStarted";
+            let resourceLocation = "";
+
+            while (status !== "Succeeded" && status !== "Failed") {
+                await new Promise(resolve => setTimeout(resolve, 5000)); // Wait 5 seconds
+
+                const pollResponse = await fetch(`/api/export?action=poll&workspaceId=${config.workspaceId}&reportId=${config.reportId}&exportId=${exportId}`, {
+                    method: "GET",
+                    headers: {
+                        "Authorization": `Bearer ${accessToken}`
+                    }
+                });
+
+                if (!pollResponse.ok) throw new Error("Failed to poll export status");
+                const pollData = await pollResponse.json();
+                status = pollData.status;
+                resourceLocation = pollData.resourceLocation;
+            }
+
+            if (status === "Failed") throw new Error("Export failed");
+
+            // 3. Download File
+            // Create a temporary link to trigger download
+            // Note: If CORS blocks this direct download, we would need to implement proxying in api/export.js
+            const a = document.createElement("a");
+            a.href = resourceLocation;
+            a.download = "report.pdf";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+
+        } catch (error) {
+            console.error("Export failed:", error);
+            this.setState({ exportError: "Export failed. Please try again later." });
+        } finally {
+            this.setState({ isExporting: false });
+        }
     }
 
     // React function
